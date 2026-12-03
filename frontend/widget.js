@@ -905,12 +905,39 @@ function buildQuote() {
 
 // ── ORDER MINIMUM + SHIPPING ─────────────────────────────────────────────────
 // Tunables — change these numbers, nothing else needs touching.
-var INSERT_FEE      = 1.5;       // heat-set insert: price per insert (FDM only)
+var INSERT_FEE      = 1.5;       // heat-set insert: price per BRASS insert (FDM only)
+var INSERT_FEE_SS   = 3.0;       // heat-set insert: price per STAINLESS STEEL insert
 var INSERT_SETUP    = 7.5;       // flat setup, charged once per order that has any inserts
 var INSERT_MAX      = 20;        // max inserts per part in the quote UI
 var INSERT_SIZES    = ['M2', 'M2.5', 'M3', 'M4', 'M5'];   // metric heat-set insert thread sizes offered
-var INSERT_UNSURE   = 'unsure';  // "Not sure — help me choose" (also used when no size was picked)
-function insSizeLabel(f) { return (f.insertSize && f.insertSize !== INSERT_UNSURE) ? f.insertSize : 'size not sure — help choose'; }
+var INSERT_UNSURE   = 'unsure';  // "Not sure — help me choose" (also used when nothing was picked)
+var INSERT_MATS     = { brass: { label: 'Brass', fee: INSERT_FEE }, ss: { label: 'Stainless steel', fee: INSERT_FEE_SS } };
+// Installed lengths (mm) offered per material and size — common catalog lengths (short / standard).
+// Edit these to match the inserts actually stocked.
+var INSERT_LENGTHS  = {
+  brass: { 'M2': [3.0, 4.0], 'M2.5': [4.0, 5.7], 'M3': [3.0, 4.0, 5.7], 'M4': [4.0, 8.1], 'M5': [5.8, 9.5] },
+  ss:    { 'M2': [3.0],      'M2.5': [4.0],      'M3': [5.7],           'M4': [8.1],      'M5': [9.5] }
+};
+function insMatKey(f)  { return f.insertMat === 'ss' ? 'ss' : 'brass'; }          // not sure → priced as brass
+function insRate(f)    { return INSERT_MATS[insMatKey(f)].fee; }
+function insMatKnown(f) { return f.insertMat !== INSERT_UNSURE; }                 // default (unset) = brass
+function insLenOpts(f) {                                                           // lengths for the chosen size + material
+  var sz = f.insertSize; if (!sz || sz === INSERT_UNSURE) return [];
+  if (insMatKnown(f)) return INSERT_LENGTHS[insMatKey(f)][sz] || [];
+  var all = (INSERT_LENGTHS.brass[sz] || []).concat(INSERT_LENGTHS.ss[sz] || []);   // material not sure → every length
+  return all.filter(function(v, i) { return all.indexOf(v) === i; }).sort(function(x, y) { return x - y; });
+}
+function insLenName(f, len) {                                                      // "5.7 mm (standard)"
+  var arr = insMatKnown(f) ? (INSERT_LENGTHS[insMatKey(f)][f.insertSize] || []) : [];
+  var tag = arr.length > 1 ? (len === arr[arr.length - 1] ? ' (standard)' : (len === arr[0] ? ' (short)' : '')) : '';
+  return len.toFixed(1) + ' mm' + tag;
+}
+function insSpec(f) {                                                              // "M3 × 5.7 mm, brass"
+  var sz  = (f.insertSize && f.insertSize !== INSERT_UNSURE) ? f.insertSize : 'size not sure';
+  var len = (f.insertLen && f.insertLen !== INSERT_UNSURE) ? (+f.insertLen).toFixed(1) + ' mm' : 'length not sure';
+  var mat = f.insertMat === 'ss' ? 'stainless steel' : (f.insertMat === INSERT_UNSURE ? 'material not sure (priced as brass)' : 'brass');
+  return sz + ' × ' + len + ', ' + mat;
+}
 var REQUEST_OPTS    = [          // not priced online — customer ticks them, we quote at review
   { id: 'inspection', label: 'Inspection report / certificate of conformance' },
   { id: 'tolerance',  label: 'Tight tolerance requirements' },
@@ -1146,7 +1173,7 @@ function renderQuote() {
   function grandTotal() { return +items.reduce(function(s, it) { return s + it.lineTotal; }, 0).toFixed(2); }
   function filesSummary() {
     return items.map(function(it) {
-      return it.file.fileName + ' | ' + it.file.volume + ' cm³ | qty ' + it.file.qty + ' | $' + fmt2(it.lineTotal) + (it.file.inserts > 0 ? ' | + ' + it.file.inserts + ' heat-set inserts/part (' + insSizeLabel(it.file) + ')' : '');
+      return it.file.fileName + ' | ' + it.file.volume + ' cm³ | qty ' + it.file.qty + ' | $' + fmt2(it.lineTotal) + (it.file.inserts > 0 ? ' | + ' + it.file.inserts + ' heat-set inserts/part (' + insSpec(it.file) + ')' : '');
     }).join('\n');
   }
 
@@ -1155,10 +1182,17 @@ function renderQuote() {
   function minAdj()     { return +Math.max(0, MIN_ORDER - grandTotal()).toFixed(2); }
   function partsAdj()   { return +(grandTotal() + minAdj()).toFixed(2); }
   function insTotal()   { return items.reduce(function(s, it) { return s + (it.file.inserts || 0) * it.file.qty; }, 0); }
-  function insertFee()  { var n = insTotal(); return n > 0 ? +(n * INSERT_FEE + INSERT_SETUP).toFixed(2) : 0; }
+  function insCount(m)  { return items.reduce(function(s, it) { return s + (insMatKey(it.file) === m ? (it.file.inserts || 0) * it.file.qty : 0); }, 0); }
+  function insertFee()  { return insTotal() > 0 ? +(insCount('brass') * INSERT_FEE + insCount('ss') * INSERT_FEE_SS + INSERT_SETUP).toFixed(2) : 0; }
+  function insBreak()   {                                                          // "8 brass × $1.50 + 4 stainless × $3.00"
+    var p = [], nb = insCount('brass'), ns = insCount('ss');
+    if (nb) p.push(nb + ' brass × $' + fmt2(INSERT_FEE));
+    if (ns) p.push(ns + ' stainless × $' + fmt2(INSERT_FEE_SS));
+    return p.join(' + ');
+  }
   function prodSub()    { return +(partsAdj() + insertFee()).toFixed(2); }          // parts (after minimum) + inserts; Expedited applies to all of it
   function reqLabels()  { return REQUEST_OPTS.filter(function(o) { return S.requests.indexOf(o.id) !== -1; }).map(function(o) { return o.label; }); }
-  function insDetail()  { return items.filter(function(it) { return it.file.inserts > 0; }).map(function(it) { return it.file.fileName + ': ' + it.file.inserts + '/part × ' + it.file.qty + ', ' + insSizeLabel(it.file); }).join('; '); }
+  function insDetail()  { return items.filter(function(it) { return it.file.inserts > 0; }).map(function(it) { return it.file.fileName + ': ' + it.file.inserts + '/part × ' + it.file.qty + ' — ' + insSpec(it.file); }).join('; '); }
   function rushFee()    { return S.speed === 'expedited' ? +(prodSub() * RUSH_PCT).toFixed(2) : 0; }
   function ship()       { return shippingQuote(items, S.process, S.material, S.infill, grandTotal(), S.shipMethod, S.zip); }
   function shipAmt()    { return ship().amount || 0; }
@@ -1199,7 +1233,7 @@ function renderQuote() {
       var ifee = insertFee();
       ir.style.display = ifee > 0 ? '' : 'none';
       document.getElementById('mq-ins-fee').textContent = '$' + fmt2(ifee);
-      document.getElementById('mq-ins-desc').textContent = '(' + insTotal() + ' × $' + fmt2(INSERT_FEE) + ' + $' + fmt2(INSERT_SETUP) + ' setup)';
+      document.getElementById('mq-ins-desc').textContent = '(' + insBreak() + ' + $' + fmt2(INSERT_SETUP) + ' setup)';
     }
     var rr = document.getElementById('mq-rush-row');
     if (rr) { rr.style.display = fee > 0 ? '' : 'none'; document.getElementById('mq-rush-fee').textContent = '$' + fmt2(fee); }
@@ -1278,10 +1312,10 @@ function renderQuote() {
     /* ── Heat-set inserts (FDM): one count per part, per file ── */
     (S.process === 'FDM' ?
       '<div class="mq-inserts" id="mq-inserts">' +
-        '<p class="mq-speed-label">Heat-set inserts <em>$' + fmt2(INSERT_FEE) + ' each + $' + fmt2(INSERT_SETUP) + ' setup per order</em>' +
+        '<p class="mq-speed-label">Heat-set inserts <em>$' + fmt2(INSERT_FEE) + ' brass · $' + fmt2(INSERT_FEE_SS) + ' stainless each, + $' + fmt2(INSERT_SETUP) + ' setup per order</em>' +
           '<button type="button" class="mq-tip-btn" id="mq-ins-tip-btn" aria-expanded="false" aria-controls="mq-ins-tip" aria-label="What are heat-set inserts?">?</button></p>' +
         '<p class="mq-tip-text" id="mq-ins-tip" role="note" hidden>Plastic threads wear out after a few uses. A heat-set insert is a threaded brass fitting melted into the part, so a screw or bolt can go in and out many times without stripping.</p>' +
-        '<p class="mq-inserts-help">Threaded brass inserts installed by us. Enter how many <strong>each part</strong> needs (leave at 0 for none) and pick its metric thread size. Not sure which size? Choose <strong>Not sure</strong> and we\'ll help you pick at review.</p>' +
+        '<p class="mq-inserts-help">Threaded inserts (brass or stainless steel) installed by us. Enter how many <strong>each part</strong> needs (leave at 0 for none), then pick the material, metric thread size, and length. Not sure? Choose <strong>Not sure</strong> and we\'ll help you pick at review.</p>' +
         items.map(function(it, i) {
           return '<div class="mq-insrow" data-idx="' + i + '">' +
             '<span class="mq-insrow-name">' + esc(it.file.fileName) + '</span>' +
@@ -1289,13 +1323,22 @@ function renderQuote() {
             '<div class="mq-stepper mq-ins-stepper"><button type="button" class="mq-ins-dec" aria-label="Fewer inserts per part">−</button>' +
             '<input type="number" min="0" max="' + INSERT_MAX + '" value="' + (it.file.inserts || 0) + '" class="mq-ins-inp" aria-label="Heat-set inserts per part for ' + esc(it.file.fileName) + '">' +
             '<button type="button" class="mq-ins-inc" aria-label="More inserts per part">+</button></div>' +
-            '<label class="mq-ins-size-wrap"' + ((it.file.inserts || 0) > 0 ? '' : ' hidden') + '><span class="mq-insrow-lab">Thread size</span>' +
-              '<select class="mq-select mq-ins-size" aria-label="Insert thread size for ' + esc(it.file.fileName) + '">' +
-                '<option value=""' + (it.file.insertSize ? '' : ' selected') + ' disabled>Select size</option>' +
-                INSERT_SIZES.map(function(sz) { return '<option value="' + sz + '"' + (it.file.insertSize === sz ? ' selected' : '') + '>' + sz + '</option>'; }).join('') +
-                '<option value="' + INSERT_UNSURE + '"' + (it.file.insertSize === INSERT_UNSURE ? ' selected' : '') + '>Not sure — help me choose</option>' +
-              '</select></label>' +
             '<span class="mq-ins-sum"></span>' +
+            '<div class="mq-ins-spec"' + ((it.file.inserts || 0) > 0 ? '' : ' hidden') + '>' +
+              '<label class="mq-ins-field"><span class="mq-insrow-lab">Material</span>' +
+                '<select class="mq-select mq-ins-mat" aria-label="Insert material for ' + esc(it.file.fileName) + '">' +
+                  Object.keys(INSERT_MATS).map(function(k) { return '<option value="' + k + '"' + (it.file.insertMat !== INSERT_UNSURE && insMatKey(it.file) === k ? ' selected' : '') + '>' + INSERT_MATS[k].label + ' ($' + fmt2(INSERT_MATS[k].fee) + ')</option>'; }).join('') +
+                  '<option value="' + INSERT_UNSURE + '"' + (it.file.insertMat === INSERT_UNSURE ? ' selected' : '') + '>Not sure — help me choose</option>' +
+                '</select></label>' +
+              '<label class="mq-ins-field"><span class="mq-insrow-lab">Thread size</span>' +
+                '<select class="mq-select mq-ins-size" aria-label="Insert thread size for ' + esc(it.file.fileName) + '">' +
+                  '<option value=""' + (it.file.insertSize ? '' : ' selected') + ' disabled>Select size</option>' +
+                  INSERT_SIZES.map(function(sz) { return '<option value="' + sz + '"' + (it.file.insertSize === sz ? ' selected' : '') + '>' + sz + '</option>'; }).join('') +
+                  '<option value="' + INSERT_UNSURE + '"' + (it.file.insertSize === INSERT_UNSURE ? ' selected' : '') + '>Not sure — help me choose</option>' +
+                '</select></label>' +
+              '<label class="mq-ins-field"><span class="mq-insrow-lab">Length</span>' +
+                '<select class="mq-select mq-ins-len" aria-label="Insert length for ' + esc(it.file.fileName) + '"></select></label>' +
+            '</div>' +
           '</div>';
         }).join('') +
       '</div>'
@@ -1454,15 +1497,26 @@ function renderQuote() {
   });
 
   // ── Heat-set inserts (per file, per part) + request-only options ─────────────
+  function fillLen(idx) {                                                          // rebuild Length options for size + material
+    var f = items[idx].file, row = document.querySelector('#mq-inserts .mq-insrow[data-idx="' + idx + '"]');
+    var sel = row && row.querySelector('.mq-ins-len'); if (!sel) return;
+    var opts = insLenOpts(f), sizeKnown = f.insertSize && f.insertSize !== INSERT_UNSURE;
+    if (f.insertLen && f.insertLen !== INSERT_UNSURE && opts.indexOf(+f.insertLen) === -1) f.insertLen = '';   // no longer offered
+    sel.innerHTML =
+      '<option value="" disabled' + (f.insertLen ? '' : ' selected') + '>' + (sizeKnown ? 'Select length' : 'Pick a size first') + '</option>' +
+      opts.map(function(v) { return '<option value="' + v + '"' + (+f.insertLen === v ? ' selected' : '') + '>' + insLenName(f, v) + '</option>'; }).join('') +
+      '<option value="' + INSERT_UNSURE + '"' + (f.insertLen === INSERT_UNSURE ? ' selected' : '') + '>Not sure — help me choose</option>';
+  }
   function updInsRow(idx) {
     var it = items[idx], row = document.querySelector('#mq-inserts .mq-insrow[data-idx="' + idx + '"]');
     if (!row) return;
-    var inp = row.querySelector('.mq-ins-inp'), sum = row.querySelector('.mq-ins-sum'), szw = row.querySelector('.mq-ins-size-wrap');
+    var inp = row.querySelector('.mq-ins-inp'), sum = row.querySelector('.mq-ins-sum'), spec = row.querySelector('.mq-ins-spec');
     if (!inp || !sum) return;
     inp.value = it.file.inserts || 0;
-    if (szw) szw.hidden = !((it.file.inserts || 0) > 0);
+    if (spec) spec.hidden = !((it.file.inserts || 0) > 0);
     var n = (it.file.inserts || 0) * it.file.qty;
-    sum.textContent = n > 0 ? n + ' total · $' + fmt2(n * INSERT_FEE) : '';
+    sum.textContent = n > 0 ? n + ' total · $' + fmt2(n * insRate(it.file)) : '';
+    fillLen(idx);
   }
   function setInserts(idx, val) {
     val = Math.min(INSERT_MAX, Math.max(0, parseInt(val) || 0));
@@ -1481,10 +1535,13 @@ function renderQuote() {
     });
     insBox.addEventListener('change', function(e) {
       if (e.target.classList.contains('mq-ins-inp')) { var row = e.target.closest('.mq-insrow'); if (row) setInserts(+row.dataset.idx, +e.target.value); }
-      if (e.target.classList.contains('mq-ins-size')) {
-        var srow = e.target.closest('.mq-insrow'); if (!srow) return;
-        items[+srow.dataset.idx].file.insertSize = e.target.value;
-        mqTrack('insert_size_changed', { mq_insert_size: e.target.value });
+      var srow = e.target.closest('.mq-insrow'); if (!srow) return;
+      var sidx = +srow.dataset.idx, sf = items[sidx].file;
+      if (e.target.classList.contains('mq-ins-size')) { sf.insertSize = e.target.value; fillLen(sidx); mqTrack('insert_size_changed', { mq_insert_size: e.target.value }); }
+      if (e.target.classList.contains('mq-ins-len'))  { sf.insertLen  = e.target.value; mqTrack('insert_length_changed', { mq_insert_length: e.target.value }); }
+      if (e.target.classList.contains('mq-ins-mat'))  {
+        sf.insertMat = e.target.value; updInsRow(sidx); refreshTotals();
+        mqTrack('insert_material_changed', { mq_insert_material: e.target.value, mq_insert_fee: insertFee(), mq_currency: 'USD' });
       }
     });
   }
@@ -1605,7 +1662,10 @@ function renderQuote() {
       fd.append('quote',    filesSummary());
       fd.append('parts_subtotal', '$' + fmt2(grandTotal()));
       if (minAdj() > 0)  fd.append('small_order_adjustment', '$' + fmt2(minAdj()));
-      if (insertFee() > 0) fd.append('heat_set_inserts', '$' + fmt2(insertFee()) + ' (' + insTotal() + (insTotal() === 1 ? ' insert' : ' inserts') + ' + $' + fmt2(INSERT_SETUP) + ' setup)');
+      if (insertFee() > 0) {
+        fd.append('heat_set_inserts', '$' + fmt2(insertFee()) + ' (' + insBreak() + ' + $' + fmt2(INSERT_SETUP) + ' setup)');
+        fd.append('insert_details', insDetail());
+      }
       if (rushFee() > 0) fd.append('expedited_fee', '$' + fmt2(rushFee()));
       if (S.requests.length) fd.append('special_requests', reqLabels().join('; ') + ' (priced at review — not in total)');
       fd.append('delivery_speed',  S.speed === 'expedited' ? 'EXPEDITED (+' + Math.round(RUSH_PCT * 100) + '%)' : 'Standard');
@@ -1676,7 +1736,10 @@ function renderQuote() {
     if (S.process === 'FDM') fd.append('infill', S.infill + '%');
     fd.append('quote',       filesSummary());
     fd.append('parts_subtotal', '$' + fmt2(grandTotal()));
-    if (insertFee() > 0) fd.append('heat_set_inserts', '$' + fmt2(insertFee()) + ' — ' + insTotal() + (insTotal() === 1 ? ' insert × $' : ' inserts × $') + fmt2(INSERT_FEE) + ' + $' + fmt2(INSERT_SETUP) + ' setup (' + insDetail() + ')');
+    if (insertFee() > 0) {
+      fd.append('heat_set_inserts', '$' + fmt2(insertFee()) + ' — ' + insBreak() + ' + $' + fmt2(INSERT_SETUP) + ' setup');
+      fd.append('insert_details', insDetail());
+    }
     if (rushFee() > 0) fd.append('expedited_fee', '$' + fmt2(rushFee()));
     if (minAdj() > 0) fd.append('small_order_adjustment', '$' + fmt2(minAdj()) + ' (raised to $' + MIN_ORDER + ' minimum)');
     if (S.requests.length) {
@@ -1737,7 +1800,7 @@ function renderQuote() {
             shipBy:    shipByText(),
             adj:       minAdj() > 0 ? fmt2(minAdj()) : null,
             ins:       insertFee() > 0 ? fmt2(insertFee()) : null,
-            insDesc:   insertFee() > 0 ? insTotal() + ' × $' + fmt2(INSERT_FEE) + ' + $' + fmt2(INSERT_SETUP) + ' setup' : '',
+            insDesc:   insertFee() > 0 ? insBreak() + ' + $' + fmt2(INSERT_SETUP) + ' setup' : '',
             requests:  reqLabels(),
             transit:   (ship().method === 'ship' && !ship().review) ? TRANSIT_TEXT : '',
             minOrder:  MIN_ORDER,
@@ -1748,7 +1811,8 @@ function renderQuote() {
             items:    items.map(function(it) {
               return { fileName: it.file.fileName, volume: it.file.volume,
                        qty: it.file.qty, unit: fmt2(it.unit),
-                       pct: it.pct, lineTotal: fmt2(it.lineTotal) };
+                       pct: it.pct, lineTotal: fmt2(it.lineTotal),
+                       ins: it.file.inserts > 0 ? it.file.inserts + ' heat-set inserts/part: ' + insSpec(it.file) : '' };
             })
           };
 
@@ -1780,7 +1844,7 @@ function renderQuote() {
               }).join('') +
               '<div class="mq-success-subtotal-row"><span>Parts Subtotal</span><span>$' + fmt2(grandTotal()) + '</span></div>' +
               (minAdj() > 0 ? '<div class="mq-success-shipping-row"><span>Small-order adjustment (min. $' + MIN_ORDER + ')</span><span>$' + fmt2(minAdj()) + '</span></div>' : '') +
-              (insertFee() > 0 ? '<div class="mq-success-shipping-row"><span>Heat-set inserts (' + insTotal() + ' × $' + fmt2(INSERT_FEE) + ' + $' + fmt2(INSERT_SETUP) + ' setup)</span><span>$' + fmt2(insertFee()) + '</span></div>' : '') +
+              (insertFee() > 0 ? '<div class="mq-success-shipping-row"><span>Heat-set inserts (' + insBreak() + ' + $' + fmt2(INSERT_SETUP) + ' setup)</span><span>$' + fmt2(insertFee()) + '</span></div>' : '') +
               (rushFee() > 0 ? '<div class="mq-success-shipping-row"><span>Expedited (+' + Math.round(RUSH_PCT * 100) + '%)</span><span>$' + fmt2(rushFee()) + '</span></div>' : '') +
               '<div class="mq-success-shipping-row"><span>' + ship().label + '</span><span>' + (ship().review ? 'Quoted at review' : (ship().free ? 'FREE' : '$' + fmt2(shipAmt()))) + '</span></div>' +
               '<div class="mq-success-total-row"><span>Order Total' + (ship().review ? ' (before shipping)' : '') + '</span><span>$' + fmt2(orderTotal()) + '</span></div>' +
@@ -2071,6 +2135,14 @@ window.mqDownloadPDF = function() {
         doc.text('−' + it.pct + '%', margin + tc[4] + 2 + doc.getTextWidth('$' + it.lineTotal) + 1, y + 4.8);
       }
       y += rh;
+      if (it.ins) {                                                              // insert spec under the file row
+        doc.setFillColor(shade, shade, shade);
+        doc.rect(margin, y, cW, 5.5, 'F');
+        doc.setTextColor(86, 5, 145);
+        doc.setFontSize(7.5);
+        doc.text('- ' + it.ins, margin + tc[0] + 5, y + 3.8);
+        y += 5.5;
+      }
     });
 
     // Totals — parts, optional Expedited fee, shipping, order total.
