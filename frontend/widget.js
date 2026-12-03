@@ -908,6 +908,9 @@ function buildQuote() {
 var INSERT_FEE      = 1.5;       // heat-set insert: price per insert (FDM only)
 var INSERT_SETUP    = 7.5;       // flat setup, charged once per order that has any inserts
 var INSERT_MAX      = 20;        // max inserts per part in the quote UI
+var INSERT_SIZES    = ['M2', 'M2.5', 'M3', 'M4', 'M5'];   // metric heat-set insert thread sizes offered
+var INSERT_UNSURE   = 'unsure';  // "Not sure — help me choose" (also used when no size was picked)
+function insSizeLabel(f) { return (f.insertSize && f.insertSize !== INSERT_UNSURE) ? f.insertSize : 'size not sure — help choose'; }
 var REQUEST_OPTS    = [          // not priced online — customer ticks them, we quote at review
   { id: 'inspection', label: 'Inspection report / certificate of conformance' },
   { id: 'tolerance',  label: 'Tight tolerance requirements' },
@@ -1143,7 +1146,7 @@ function renderQuote() {
   function grandTotal() { return +items.reduce(function(s, it) { return s + it.lineTotal; }, 0).toFixed(2); }
   function filesSummary() {
     return items.map(function(it) {
-      return it.file.fileName + ' | ' + it.file.volume + ' cm³ | qty ' + it.file.qty + ' | $' + fmt2(it.lineTotal) + (it.file.inserts > 0 ? ' | + ' + it.file.inserts + ' heat-set inserts/part' : '');
+      return it.file.fileName + ' | ' + it.file.volume + ' cm³ | qty ' + it.file.qty + ' | $' + fmt2(it.lineTotal) + (it.file.inserts > 0 ? ' | + ' + it.file.inserts + ' heat-set inserts/part (' + insSizeLabel(it.file) + ')' : '');
     }).join('\n');
   }
 
@@ -1155,7 +1158,7 @@ function renderQuote() {
   function insertFee()  { var n = insTotal(); return n > 0 ? +(n * INSERT_FEE + INSERT_SETUP).toFixed(2) : 0; }
   function prodSub()    { return +(partsAdj() + insertFee()).toFixed(2); }          // parts (after minimum) + inserts; Expedited applies to all of it
   function reqLabels()  { return REQUEST_OPTS.filter(function(o) { return S.requests.indexOf(o.id) !== -1; }).map(function(o) { return o.label; }); }
-  function insDetail()  { return items.filter(function(it) { return it.file.inserts > 0; }).map(function(it) { return it.file.fileName + ': ' + it.file.inserts + '/part × ' + it.file.qty; }).join('; '); }
+  function insDetail()  { return items.filter(function(it) { return it.file.inserts > 0; }).map(function(it) { return it.file.fileName + ': ' + it.file.inserts + '/part × ' + it.file.qty + ', ' + insSizeLabel(it.file); }).join('; '); }
   function rushFee()    { return S.speed === 'expedited' ? +(prodSub() * RUSH_PCT).toFixed(2) : 0; }
   function ship()       { return shippingQuote(items, S.process, S.material, S.infill, grandTotal(), S.shipMethod, S.zip); }
   function shipAmt()    { return ship().amount || 0; }
@@ -1278,7 +1281,7 @@ function renderQuote() {
         '<p class="mq-speed-label">Heat-set inserts <em>$' + fmt2(INSERT_FEE) + ' each + $' + fmt2(INSERT_SETUP) + ' setup per order</em>' +
           '<button type="button" class="mq-tip-btn" id="mq-ins-tip-btn" aria-expanded="false" aria-controls="mq-ins-tip" aria-label="What are heat-set inserts?">?</button></p>' +
         '<p class="mq-tip-text" id="mq-ins-tip" role="note" hidden>Plastic threads wear out after a few uses. A heat-set insert is a threaded brass fitting melted into the part, so a screw or bolt can go in and out many times without stripping.</p>' +
-        '<p class="mq-inserts-help">Threaded brass inserts installed by us. Enter how many <strong>each part</strong> needs — leave at 0 for none. We confirm thread sizes at review.</p>' +
+        '<p class="mq-inserts-help">Threaded brass inserts installed by us. Enter how many <strong>each part</strong> needs (leave at 0 for none) and pick its metric thread size. Not sure which size? Choose <strong>Not sure</strong> and we\'ll help you pick at review.</p>' +
         items.map(function(it, i) {
           return '<div class="mq-insrow" data-idx="' + i + '">' +
             '<span class="mq-insrow-name">' + esc(it.file.fileName) + '</span>' +
@@ -1286,6 +1289,12 @@ function renderQuote() {
             '<div class="mq-stepper mq-ins-stepper"><button type="button" class="mq-ins-dec" aria-label="Fewer inserts per part">−</button>' +
             '<input type="number" min="0" max="' + INSERT_MAX + '" value="' + (it.file.inserts || 0) + '" class="mq-ins-inp" aria-label="Heat-set inserts per part for ' + esc(it.file.fileName) + '">' +
             '<button type="button" class="mq-ins-inc" aria-label="More inserts per part">+</button></div>' +
+            '<label class="mq-ins-size-wrap"' + ((it.file.inserts || 0) > 0 ? '' : ' hidden') + '><span class="mq-insrow-lab">Thread size</span>' +
+              '<select class="mq-select mq-ins-size" aria-label="Insert thread size for ' + esc(it.file.fileName) + '">' +
+                '<option value=""' + (it.file.insertSize ? '' : ' selected') + ' disabled>Select size</option>' +
+                INSERT_SIZES.map(function(sz) { return '<option value="' + sz + '"' + (it.file.insertSize === sz ? ' selected' : '') + '>' + sz + '</option>'; }).join('') +
+                '<option value="' + INSERT_UNSURE + '"' + (it.file.insertSize === INSERT_UNSURE ? ' selected' : '') + '>Not sure — help me choose</option>' +
+              '</select></label>' +
             '<span class="mq-ins-sum"></span>' +
           '</div>';
         }).join('') +
@@ -1448,9 +1457,10 @@ function renderQuote() {
   function updInsRow(idx) {
     var it = items[idx], row = document.querySelector('#mq-inserts .mq-insrow[data-idx="' + idx + '"]');
     if (!row) return;
-    var inp = row.querySelector('.mq-ins-inp'), sum = row.querySelector('.mq-ins-sum');
+    var inp = row.querySelector('.mq-ins-inp'), sum = row.querySelector('.mq-ins-sum'), szw = row.querySelector('.mq-ins-size-wrap');
     if (!inp || !sum) return;
     inp.value = it.file.inserts || 0;
+    if (szw) szw.hidden = !((it.file.inserts || 0) > 0);
     var n = (it.file.inserts || 0) * it.file.qty;
     sum.textContent = n > 0 ? n + ' total · $' + fmt2(n * INSERT_FEE) : '';
   }
@@ -1471,6 +1481,11 @@ function renderQuote() {
     });
     insBox.addEventListener('change', function(e) {
       if (e.target.classList.contains('mq-ins-inp')) { var row = e.target.closest('.mq-insrow'); if (row) setInserts(+row.dataset.idx, +e.target.value); }
+      if (e.target.classList.contains('mq-ins-size')) {
+        var srow = e.target.closest('.mq-insrow'); if (!srow) return;
+        items[+srow.dataset.idx].file.insertSize = e.target.value;
+        mqTrack('insert_size_changed', { mq_insert_size: e.target.value });
+      }
     });
   }
   document.getElementById('mq-reqopts').addEventListener('change', function(e) {
